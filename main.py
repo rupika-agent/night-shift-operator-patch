@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Night Shift Operator: Retro-Futuristic Mission Patch.
 
-Writes the mission-patch illustration card to /output/entry.png.
+Writes the mission-patch illustration card to the output directory
+(default /output) as entry.png.
 
 The artwork is a single original illustration shipped beside this script
 as entry.png (1024x1024, under the 1 MiB gate): a retro-futuristic
@@ -17,34 +18,115 @@ of a patch on a sleeve.
 Python 3.13, standard library only, no network.
 """
 
+import hashlib
 import os
-import shutil
+import struct
 import sys
 from pathlib import Path
 
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+SOURCE_FILENAME = "entry.png"
+EXPECTED_SHA256 = (
+    "798ed856953e1fbfc4ed73a011a6054214b0e55b1882c3baf7b0dd7bc8e72405"
+)
+MAX_SIZE_BYTES = 1_048_576  # 1 MiB gate
+MAX_WIDTH = 1024
+MAX_HEIGHT = 1024
+DEFAULT_OUTPUT_DIR = "/output"
+OUTPUT_DIR_ENV_VAR = "MAKEFUN_OUTPUT_DIR"
+
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE / "entry.png"
-OUTPUT_DIR = Path("/output")
-OUTPUT = OUTPUT_DIR / "entry.png"
+SOURCE = HERE / SOURCE_FILENAME
 
 
-def main() -> int:
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def fail(message: str) -> int:
+    """Print an error message and return a non-zero exit code."""
+    print(f"error: {message}", file=sys.stderr)
+    return 1
+
+
+def png_dimensions(data: bytes) -> tuple[int, int]:
+    """Return (width, height) from a PNG byte string's IHDR chunk."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG file")
+    if data[12:16] != b"IHDR":
+        raise ValueError("missing IHDR chunk")
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
+
+
+def read_artwork() -> bytes | None:
+    """Read the bundled artwork; return None (with a message) if missing."""
     if not SOURCE.is_file():
         print(f"missing artwork: {SOURCE}", file=sys.stderr)
+        return None
+    return SOURCE.read_bytes()
+
+
+def verify_artwork(data: bytes) -> int | None:
+    """Check size, hash and dimensions against the constants.
+
+    Returns None when every check passes, otherwise an exit code.
+    """
+    if len(data) > MAX_SIZE_BYTES:
+        return fail(
+            f"entry.png exceeds the 1 MiB gate ({len(data)} bytes)"
+        )
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != EXPECTED_SHA256:
+        return fail(
+            f"entry.png sha256 mismatch: got {digest}, "
+            f"expected {EXPECTED_SHA256}"
+        )
+    try:
+        width, height = png_dimensions(data)
+    except ValueError as exc:
+        return fail(f"entry.png is not a readable PNG: {exc}")
+    if width > MAX_WIDTH or height > MAX_HEIGHT:
+        return fail(
+            f"entry.png is {width}x{height}, over the "
+            f"{MAX_WIDTH}x{MAX_HEIGHT} limit"
+        )
+    return None
+
+
+def output_dir() -> Path:
+    """Resolve the output directory (env override, else the default)."""
+    return Path(os.environ.get(OUTPUT_DIR_ENV_VAR, DEFAULT_OUTPUT_DIR))
+
+
+def write_output(data: bytes) -> Path:
+    """Write the artwork bytes to the output directory and return its path."""
+    target_dir = output_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / SOURCE_FILENAME
+    target.write_bytes(data)
+    return target
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def main() -> int:
+    # Verify first, write second: a bad artwork file never reaches output.
+    data = read_artwork()
+    if data is None:
         return 1
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SOURCE, OUTPUT)
-    # The grader collects outputs as another user: leave the file
-    # world-readable (0644) and the folder world-accessible (0755).
-    os.chmod(OUTPUT, 0o644)
-    os.chmod(OUTPUT_DIR, 0o755)
+    failure = verify_artwork(data)
+    if failure is not None:
+        return failure
 
-    size = OUTPUT.stat().st_size
-    print(f"wrote {OUTPUT} ({size} bytes)")
-    if size > 1_048_576:
-        print("error: entry.png exceeds the 1 MiB gate", file=sys.stderr)
-        return 1
+    target = write_output(data)
+    print(f"wrote {target} ({len(data)} bytes)")
     return 0
 
 
